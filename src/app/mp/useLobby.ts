@@ -56,9 +56,15 @@ export function useLobby(session: MpSession | null, onGone: (message: string) =>
   );
 
   const tickRef = useRef<() => void>(() => undefined);
+  const lastInput = useRef(Date.now());
+  const IDLE_PAUSE_MS = 120_000;
 
   const schedule = useCallback((delay: number) => {
-    if (timer.current !== null) window.clearTimeout(timer.current);
+    if (timer.current !== null) {
+      window.clearTimeout(timer.current);
+      timer.current = null;
+    }
+    if (document.hidden) return;
     timer.current = window.setTimeout(() => tickRef.current(), delay);
   }, []);
 
@@ -77,7 +83,7 @@ export function useLobby(session: MpSession | null, onGone: (message: string) =>
 
     const tick = async () => {
       const current = sessionRef.current;
-      if (!current || !alive.current) return;
+      if (!current || !alive.current || document.hidden) return;
       try {
         const view = open.current;
         const waiting = view
@@ -93,14 +99,16 @@ export function useLobby(session: MpSession | null, onGone: (message: string) =>
           view?.league?.cursor ?? null,
           view?.stage ?? null,
         );
-        if (!alive.current) return;
+        if (!alive.current || document.hidden) return;
         if (next) absorb(next);
         else setStatus('live');
         const latest = open.current;
+        const idlePhase = latest?.phase === 'recap' || latest?.phase === 'lobby';
+        if (idlePhase && Date.now() - lastInput.current >= IDLE_PAUSE_MS) return;
         const fast = latest?.league?.phase === 'playoffs';
-        schedule(document.hidden ? 5000 : waiting ? 1000 : fast ? 350 : 1500);
+        schedule(waiting ? 1000 : fast ? 350 : 1500);
       } catch (caught) {
-        if (!alive.current) return;
+        if (!alive.current || document.hidden) return;
         if (isFatal(caught)) {
           setStatus('gone');
           goneRef.current(caught instanceof MpError ? caught.message : 'This lobby is gone.');
@@ -116,14 +124,36 @@ export function useLobby(session: MpSession | null, onGone: (message: string) =>
     tickRef.current = () => {
       void tick();
     };
-    void tick();
+    if (!document.hidden) void tick();
 
-    const onVisibility = () => schedule(0);
+    const onVisibility = () => {
+      if (document.hidden) {
+        if (timer.current !== null) {
+          window.clearTimeout(timer.current);
+          timer.current = null;
+        }
+        return;
+      }
+      lastInput.current = Date.now();
+      schedule(0);
+    };
+    const onInput = () => {
+      const wasIdle = Date.now() - lastInput.current >= IDLE_PAUSE_MS;
+      lastInput.current = Date.now();
+      if (wasIdle && !document.hidden && timer.current === null) schedule(0);
+    };
     document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pointerdown', onInput, { passive: true });
+    window.addEventListener('keydown', onInput, { passive: true });
     return () => {
       alive.current = false;
       document.removeEventListener('visibilitychange', onVisibility);
-      if (timer.current !== null) window.clearTimeout(timer.current);
+      window.removeEventListener('pointerdown', onInput);
+      window.removeEventListener('keydown', onInput);
+      if (timer.current !== null) {
+        window.clearTimeout(timer.current);
+        timer.current = null;
+      }
     };
   }, [session, absorb, schedule]);
 

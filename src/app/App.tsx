@@ -1,17 +1,9 @@
 import { Component, type ComponentChildren } from 'preact';
-import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
-import { loadCatalog, type Catalog } from '../shared/data/loader';
-import { loadMomentBank, type MomentBank } from '../shared/data/moments';
+import { useCallback, useEffect, useState } from 'preact/hooks';
+import type { Catalog } from '../shared/data/loader';
 import type { DailyPlan } from '../shared/engine/daily';
 import { randomSeed } from '../shared/engine/rng';
-import {
-  chooseMoment,
-  finalizeDraft,
-  passStop,
-  startSeason,
-  type SeasonDraft,
-} from '../shared/engine/season';
-import type { Era, MomentCard, Position } from '../shared/engine/types';
+import type { Era, Position } from '../shared/engine/types';
 import { dailyDay, planForToday, saveDailyDay, type DailyDay } from '../shared/modes';
 import { clearRun, loadRun, saveRun } from '../shared/persistence';
 import { createRun, type RunState } from '../shared/run';
@@ -19,15 +11,10 @@ import { LazyScreen } from './lazy';
 import type { MpEntry } from './modes/LobbyMode';
 import { parseInvite } from '../shared/mp/invite';
 import type { MpSession } from './mp/session';
-import { pickMoment } from './momentFlow';
-import { readMomentsOff, recentMoments, rememberMoment, writeMomentsOff } from './prefs';
-import { Builder } from './screens/Builder';
-import { End } from './screens/End';
+import { readMomentsOff, writeMomentsOff } from './prefs';
 import { Home } from './screens/Home';
-import { Playoffs } from './screens/Playoffs';
-import { Season } from './screens/Season';
-import { TeamSpin } from './screens/TeamSpin';
 
+const loadClassicRun = () => import('./modes/ClassicRun').then((module) => module.ClassicRun);
 const loadDaily = () => import('./screens/Daily').then((module) => module.Daily);
 const loadSalary = () => import('./modes/SalaryMode').then((module) => module.SalaryMode);
 const loadSquad = () => import('./modes/SquadMode').then((module) => module.SquadMode);
@@ -90,7 +77,6 @@ export function App() {
     return saved;
   });
   const [mpNotice, setMpNotice] = useState<string | null>(null);
-  const bank = useRef<MomentBank | null>(null);
 
   const [flow, setFlow] = useState<Flow>('classic');
   const [plan] = useState<DailyPlan>(() => planForToday());
@@ -101,7 +87,8 @@ export function App() {
   useEffect(() => {
     let alive = true;
     setLoadError(null);
-    loadCatalog()
+    import('../shared/data/loader')
+      .then((module) => module.loadCatalog())
       .then((value) => {
         if (alive) setCatalog(value);
       })
@@ -138,62 +125,6 @@ export function App() {
     setMpNotice(null);
     setFlow('classic');
     commit(createRun(randomSeed(), position, era));
-  };
-
-  const advanceDraft = (start: SeasonDraft, source: RunState, catalogRef: Catalog): { draft: SeasonDraft; card: MomentCard | null } => {
-    let draft = start;
-    for (let guard = 0; draft.phase === 'moment' && guard < 8; guard++) {
-      const stop = draft.stops[draft.stopIndex] as number;
-      const card = pickMoment({
-        bank: bank.current ?? { templates: [], skipped: [] },
-        catalog: catalogRef,
-        draft,
-        seed: source.seed,
-        stop,
-        recent: recentMoments(),
-        playerName: 'YOU',
-      });
-      if (card) {
-        rememberMoment(card.id);
-        return { draft, card };
-      }
-      draft = passStop(draft, Math.random);
-    }
-    return { draft, card: null };
-  };
-
-  const stagedRun = (draft: SeasonDraft, source: RunState, catalogRef: Catalog): RunState => {
-    const { draft: next, card } = advanceDraft(draft, source, catalogRef);
-    if (next.phase === 'done') {
-      const season = finalizeDraft(next, { playerName: 'YOU', rng: Math.random, displayRng: Math.random });
-      return { ...source, draft: null, moment: null, season };
-    }
-    return { ...source, draft: next, moment: card, season: null };
-  };
-
-  const simulateFor = async (active: RunState, update: (next: RunState) => void) => {
-    if (!active.team || !catalog) return;
-    const team = active.team;
-    const build = { position: active.position, era: active.era, picks: active.picks };
-    const withoutMoments = () => {
-      writeMomentsOff(true);
-      setMomentsOff(true);
-      update({ ...active, draft: null, moment: null, season: finalizeDraft(startSeason({ build, team, seed: active.seed, rng: Math.random, moments: false }), { playerName: 'YOU', rng: Math.random, displayRng: Math.random }), screen: 'season' });
-    };
-    if (momentsOff) {
-      withoutMoments();
-      return;
-    }
-    try {
-      if (!bank.current) bank.current = await loadMomentBank(active.position);
-    } catch {
-      bank.current = null;
-      setNotice('Season moments could not load. Playing without them.');
-      withoutMoments();
-      return;
-    }
-    const draft = startSeason({ build, team, seed: active.seed, rng: Math.random, moments: true });
-    update({ ...stagedRun(draft, active, catalog), screen: 'season' });
   };
 
   const toggleMoments = () => {
@@ -250,26 +181,22 @@ export function App() {
     setDaily(saved);
   }, [dailyDone, daily]);
 
-  if (!catalog) {
-    return (
-      <div class="app">
-        <div class="screen">
-          <div class="body" style={{ justifyContent: 'center' }}>
-            {loadError ? (
-              <>
-                <div class="notice bad">{loadError}</div>
-                <button class="btn" onClick={() => setAttempt((value) => value + 1)}>
-                  Retry
-                </button>
-              </>
-            ) : (
-              <p class="muted center">Loading player data…</p>
-            )}
-          </div>
-        </div>
+  const loadingCatalogScreen = (
+    <div class="screen">
+      <div class="body" style={{ justifyContent: 'center' }}>
+        {loadError ? (
+          <>
+            <div class="notice bad">{loadError}</div>
+            <button class="btn" onClick={() => setAttempt((value) => value + 1)}>
+              Retry
+            </button>
+          </>
+        ) : (
+          <p class="muted center">Loading player data…</p>
+        )}
       </div>
-    );
-  }
+    </div>
+  );
 
   const dailyStrip = (
     <div class="daily-strip" data-testid="daily-strip">
@@ -296,56 +223,27 @@ export function App() {
     </div>
   ) : null;
 
-  const renderRun = (
-    active: RunState,
-    update: (next: RunState) => void,
-    back: () => void,
-    header?: ComponentChildren,
-    simulateNow?: () => void,
-  ) => {
-    if (active.screen === 'builder') {
-      return <Builder run={active} catalog={catalog} onChange={update} onBack={back} header={header} />;
-    }
-    if (active.screen === 'team') {
-      return (
-        <TeamSpin
-          run={active}
-          catalog={catalog}
-          onChange={update}
-          onSimulate={simulateNow ?? (() => update({ ...active, screen: 'team' }))}
-          onBack={back}
-          header={header}
-        />
-      );
-    }
-    if (active.screen === 'season' && (active.season || active.draft)) {
-      return (
-        <Season
-          run={active}
-          moment={active.moment}
-          momentsOff={momentsOff}
-          onChoose={(optionId) => {
-            if (!active.draft || !active.moment) return;
-            const option = active.moment.options.find((entry) => entry.id === optionId);
-            if (!option) return;
-            const next = chooseMoment(active.draft, { momentId: active.moment.id, optionId, effect: option.effect }, Math.random);
-            update({ ...stagedRun(next, active, catalog), screen: 'season' });
-          }}
-          onToggleMoments={toggleMoments}
-          onAdvance={() => update({ ...active, screen: (active.season?.seed ?? 15) <= 10 ? 'playoffs' : 'end' })}
-        />
-      );
-    }
-    if (active.screen === 'playoffs' && active.season) {
-      return <Playoffs season={active.season} onAdvance={() => update({ ...active, screen: 'end' })} />;
-    }
-    if (active.screen === 'end' && active.season) {
-      return <End run={active} onNewBuild={() => (flow === 'daily' ? leaveDaily(false) : back())} />;
-    }
-    return null;
-  };
-
   const body = () => {
+    if (flow === 'classic' && !run) {
+      return (
+        <Home
+          onStart={start}
+          onCreateLobby={(name) => setMpEntry({ kind: 'create', name, code: '' })}
+          onJoinLobby={(name, code) => setMpEntry({ kind: 'join', name, code })}
+          notice={notice ?? loadError}
+          mpNotice={mpNotice}
+          onDaily={openDaily}
+          onSalary={() => setFlow('salary')}
+          onSquad={() => setFlow('squad')}
+          dailyLabel={
+            plan.sport === 'nfl'
+              ? 'Basketball returns tomorrow'
+              : `${plan.pos.toUpperCase()} · ${plan.mode === 'all-time' ? 'ALL-TIME' : 'CURRENT'}${daily?.done ? (daily.forfeit ? ' · left today' : ` · ${daily.ovr} OVR`) : ''}`
+          }
+        />
+      );
+    }
+    if (!catalog) return loadingCatalogScreen;
     if (flow === 'daily') {
       const day = daily ?? dailyDay(plan.key);
       if (!day.run || (day.done && !dailyPlaying)) {
@@ -356,7 +254,29 @@ export function App() {
           />
         );
       }
-      return renderRun(day.run, commitDaily, () => setConfirmLeave(true), <>{dailyStrip}{dailyConfirm}</>, () => void simulateFor(day.run as RunState, commitDaily));
+      return (
+        <LazyScreen
+          load={loadClassicRun}
+          screenProps={{
+            run: day.run,
+            catalog,
+            momentsOff,
+            isDaily: true,
+            header: (
+              <>
+                {dailyStrip}
+                {dailyConfirm}
+              </>
+            ),
+            onChange: commitDaily,
+            onBack: () => setConfirmLeave(true),
+            onNewBuild: () => leaveDaily(false),
+            onToggleMoments: toggleMoments,
+            onMomentsOff: () => setMomentsOff(true),
+            onNotice: setNotice,
+          }}
+        />
+      );
     }
     if (flow === 'squad') {
       return <LazyScreen load={loadSquad} screenProps={{ catalog, onExit: () => setFlow('classic') }} />;
@@ -364,30 +284,27 @@ export function App() {
     if (flow === 'salary') {
       return <LazyScreen load={loadSalary} screenProps={{ catalog, plan, onExit: () => setFlow('classic') }} />;
     }
-    if (!run) {
-      return (
-        <Home
-          onStart={start}
-          onCreateLobby={(name) => setMpEntry({ kind: 'create', name, code: '' })}
-          onJoinLobby={(name, code) => setMpEntry({ kind: 'join', name, code })}
-          notice={notice}
-          mpNotice={mpNotice}
-          onDaily={openDaily}
-          onSalary={() => setFlow('salary')}
-          onSquad={() => setFlow('squad')}
-          dailyLabel={`${plan.pos.toUpperCase()} · ${plan.mode === 'all-time' ? 'ALL-TIME' : 'CURRENT'}${daily?.done ? (daily.forfeit ? ' · left today' : ` · ${daily.ovr} OVR`) : ''}`}
-        />
-      );
-    }
-    return renderRun(
-      run,
-      commit,
-      () => {
-        clearRun();
-        setRun(null);
-      },
-      undefined,
-      () => void simulateFor(run, commit),
+    if (!run) return null;
+    const clearClassic = () => {
+      clearRun();
+      setRun(null);
+    };
+    return (
+      <LazyScreen
+        load={loadClassicRun}
+        screenProps={{
+          run,
+          catalog,
+          momentsOff,
+          isDaily: false,
+          onChange: commit,
+          onBack: clearClassic,
+          onNewBuild: clearClassic,
+          onToggleMoments: toggleMoments,
+          onMomentsOff: () => setMomentsOff(true),
+          onNotice: setNotice,
+        }}
+      />
     );
   };
 
@@ -395,19 +312,23 @@ export function App() {
     <div class="app">
       <ErrorBoundary>
         {mpEntry ? (
-          <LazyScreen
-            load={loadLobby}
-            screenProps={{
-              catalog,
-              initial: mpEntry,
-              onExit: (message: string | null) => {
-                setMpEntry(null);
-                setInvite(null);
-                window.history.replaceState({}, '', '/');
-                if (message) setMpNotice(message);
-              },
-            }}
-          />
+          catalog ? (
+            <LazyScreen
+              load={loadLobby}
+              screenProps={{
+                catalog,
+                initial: mpEntry,
+                onExit: (message: string | null) => {
+                  setMpEntry(null);
+                  setInvite(null);
+                  window.history.replaceState({}, '', '/');
+                  if (message) setMpNotice(message);
+                },
+              }}
+            />
+          ) : (
+            loadingCatalogScreen
+          )
         ) : invite ? (
           <div class="screen">
             <div class="top">

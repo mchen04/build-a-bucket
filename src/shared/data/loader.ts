@@ -1,4 +1,3 @@
-import JSON5 from 'json5';
 import * as v from 'valibot';
 import { DATA_BASE } from '../engine/rules.js';
 import type { Player, Position, Era, Team } from '../engine/types.js';
@@ -25,6 +24,7 @@ const FILES = {
 } as const;
 
 const CACHE_NAME = 'bab-data-v1';
+const CATALOG_CACHE_KEY = `${DATA_BASE}/__catalog_v1.json`;
 const TIMEOUT_MS = 8000;
 export const GENERIC_LIGHT = `${DATA_BASE}/public/genericlight.webp`;
 export const GENERIC_DARK = `${DATA_BASE}/public/genericdark.webp`;
@@ -34,6 +34,168 @@ export class DataError extends Error {
     super(message);
     this.name = 'DataError';
   }
+}
+
+export function parseJsLiteral(input: string): unknown {
+  let i = 0;
+  const len = input.length;
+
+  const skip = (): void => {
+    while (i < len) {
+      const ch = input[i] as string;
+      if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f' || ch === '\v' || ch === '\uFEFF') {
+        i++;
+      } else if (ch === '/' && input[i + 1] === '/') {
+        i += 2;
+        while (i < len && input[i] !== '\n') i++;
+      } else if (ch === '/' && input[i + 1] === '*') {
+        i += 2;
+        while (i + 1 < len && !(input[i] === '*' && input[i + 1] === '/')) i++;
+        if (i + 1 >= len) throw new SyntaxError('Unterminated comment');
+        i += 2;
+      } else {
+        break;
+      }
+    }
+  };
+
+  const readString = (quote: string): string => {
+    i++;
+    let out = '';
+    while (i < len) {
+      const ch = input[i++] as string;
+      if (ch === quote) return out;
+      if (ch === '\\') {
+        const esc = input[i++] as string;
+        if (esc === 'n') out += '\n';
+        else if (esc === 'r') out += '\r';
+        else if (esc === 't') out += '\t';
+        else if (esc === 'b') out += '\b';
+        else if (esc === 'f') out += '\f';
+        else if (esc === 'u') {
+          const hex = input.slice(i, i + 4);
+          if (!/^[0-9a-fA-F]{4}$/.test(hex)) throw new SyntaxError('Invalid unicode escape');
+          out += String.fromCharCode(parseInt(hex, 16));
+          i += 4;
+        } else if (esc === 'x') {
+          const hex = input.slice(i, i + 2);
+          if (!/^[0-9a-fA-F]{2}$/.test(hex)) throw new SyntaxError('Invalid hex escape');
+          out += String.fromCharCode(parseInt(hex, 16));
+          i += 2;
+        } else if (esc === '\r' && input[i] === '\n') {
+          i++;
+        } else if (esc !== '\n') {
+          out += esc;
+        }
+      } else {
+        out += ch;
+      }
+    }
+    throw new SyntaxError('Unterminated string');
+  };
+
+  const readNumber = (): number => {
+    const start = i;
+    if (input[i] === '-' || input[i] === '+') i++;
+    if (input[i] === '0' && (input[i + 1] === 'x' || input[i + 1] === 'X')) {
+      i += 2;
+      while (i < len && /[0-9a-fA-F]/.test(input[i] as string)) i++;
+    } else {
+      while (i < len && /[0-9]/.test(input[i] as string)) i++;
+      if (input[i] === '.') {
+        i++;
+        while (i < len && /[0-9]/.test(input[i] as string)) i++;
+      }
+      if (input[i] === 'e' || input[i] === 'E') {
+        i++;
+        if (input[i] === '+' || input[i] === '-') i++;
+        while (i < len && /[0-9]/.test(input[i] as string)) i++;
+      }
+    }
+    const raw = input.slice(start, i);
+    const num = Number(raw);
+    if (!Number.isFinite(num) || raw === '' || raw === '-' || raw === '+') {
+      throw new SyntaxError(`Invalid number at ${start}`);
+    }
+    return num;
+  };
+
+  const readKey = (): string => {
+    const ch = input[i];
+    if (ch === '"' || ch === "'" || ch === '`') return readString(ch);
+    const start = i;
+    while (i < len && /[A-Za-z0-9_$]/.test(input[i] as string)) i++;
+    if (i === start) throw new SyntaxError(`Expected key at ${i}`);
+    return input.slice(start, i);
+  };
+
+  const readValue = (): unknown => {
+    skip();
+    const ch = input[i];
+    if (ch === '"' || ch === "'" || ch === '`') return readString(ch);
+    if (ch === '[') {
+      i++;
+      const arr: unknown[] = [];
+      skip();
+      while (i < len && input[i] !== ']') {
+        arr.push(readValue());
+        skip();
+        if (input[i] === ',') {
+          i++;
+          skip();
+        } else {
+          break;
+        }
+      }
+      if (input[i] !== ']') throw new SyntaxError(`Expected ] at ${i}`);
+      i++;
+      return arr;
+    }
+    if (ch === '{') {
+      i++;
+      const obj: Record<string, unknown> = {};
+      skip();
+      while (i < len && input[i] !== '}') {
+        const key = readKey();
+        skip();
+        if (input[i] !== ':') throw new SyntaxError(`Expected : at ${i}`);
+        i++;
+        obj[key] = readValue();
+        skip();
+        if (input[i] === ',') {
+          i++;
+          skip();
+        } else {
+          break;
+        }
+      }
+      if (input[i] !== '}') throw new SyntaxError(`Expected } at ${i}`);
+      i++;
+      return obj;
+    }
+    if (input.startsWith('true', i)) {
+      i += 4;
+      return true;
+    }
+    if (input.startsWith('false', i)) {
+      i += 5;
+      return false;
+    }
+    if (input.startsWith('null', i)) {
+      i += 4;
+      return null;
+    }
+    if (input.startsWith('undefined', i)) {
+      i += 9;
+      return undefined;
+    }
+    return readNumber();
+  };
+
+  const result = readValue();
+  skip();
+  if (i !== len) throw new SyntaxError(`Unexpected token at ${i}`);
+  return result;
 }
 
 async function readCached(url: string): Promise<string | null> {
@@ -142,7 +304,7 @@ function parseExport<T>(source: string, name: string, schema: v.GenericSchema<T>
   const literal = extractLiteral(source, name);
   let value: unknown;
   try {
-    value = JSON5.parse(literal);
+    value = parseJsLiteral(literal);
   } catch (error) {
     throw new DataError(`Could not parse ${name}: ${error instanceof Error ? error.message : 'invalid'}`);
   }
@@ -186,6 +348,26 @@ async function loadHeadshots(): Promise<Record<string, string>> {
 }
 
 export async function loadCatalog(): Promise<Catalog> {
+  const cachedCatalog = await readCached(CATALOG_CACHE_KEY);
+  if (cachedCatalog !== null) {
+    try {
+      const parsed = JSON.parse(cachedCatalog) as Partial<Catalog>;
+      if (
+        Array.isArray(parsed.teams) &&
+        Array.isArray(parsed.currentGuards) &&
+        Array.isArray(parsed.currentBigs) &&
+        Array.isArray(parsed.legendGuards) &&
+        Array.isArray(parsed.legendBigs) &&
+        Array.isArray(parsed.salaryLegends) &&
+        parsed.headshots &&
+        typeof parsed.headshots === 'object'
+      ) {
+        return parsed as Catalog;
+      }
+    } catch {
+      void 0;
+    }
+  }
   const [teams, currentGuards, currentBigs, legendGuards, legendBigs, salaryLegends, headshots] = await Promise.all([
     loadExport(FILES.teams, 'NBA_TEAMS', TeamListSchema),
     loadExport(FILES.guards, 'NBA_GUARD_PLAYERS', PlayerListSchema),
@@ -195,7 +377,7 @@ export async function loadCatalog(): Promise<Catalog> {
     loadExport(FILES.salaryLegends, 'GOAT_SALARY_PLAYERS', SalaryLegendListSchema),
     loadHeadshots(),
   ]);
-  return {
+  const catalog: Catalog = {
     teams,
     currentGuards,
     currentBigs,
@@ -207,6 +389,8 @@ export async function loadCatalog(): Promise<Catalog> {
     })) as Player[],
     headshots,
   };
+  void writeCached(CATALOG_CACHE_KEY, JSON.stringify(catalog));
+  return catalog;
 }
 
 export function poolFor(catalog: Catalog, position: Position, era: Era): Player[] {

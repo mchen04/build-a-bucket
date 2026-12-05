@@ -653,6 +653,7 @@ select json_build_object(
     'season_secret', l.season_secret
   ) from l),
   'ev', (select coalesce(max(id), 0) from events where lobby_id = (select id from l)),
+  'cl', case when (select league_version from l) > 0 then (select clock from league_slices where lobby_id = (select id from l)) else null end,
   'p', (select json_agg(json_build_array(
       p.id, p.name, p.seat, p.status, p.joined_at, p.last_seen, p.token_hash = $2,
       p.build_summary, p.ready_stage, p.preview_ready, t.team, coalesce(t.reroll_used, false)
@@ -681,6 +682,7 @@ type ProbePart = [
 interface ProbeData {
   l: RawLobby | null;
   ev: number | string;
+  cl?: LeagueClock | null;
   p: ProbePart[];
 }
 
@@ -703,6 +705,7 @@ select json_build_object(
   'hp', (select host_participant from l),
   'hl', (select last_seen from participants where lobby_id = (select id from l) and id = (select host_participant from l)),
   'ev', (select coalesce(max(id), 0) from events where lobby_id = (select id from l)),
+  'cl', case when (select league_version from l) > 0 then (select clock from league_slices where lobby_id = (select id from l)) else null end,
   'p', (select json_agg(json_build_array(
       p.seat, p.status, p.ready_stage, p.preview_ready,
       coalesce((p.build_summary->>'filled')::int, 0), coalesce(t.team, ''),
@@ -727,7 +730,16 @@ interface CompactProbeData {
   hp: string | null;
   hl: string | null;
   ev: number | string;
+  cl?: LeagueClock | null;
   p: CompactPart[];
+}
+
+function completeClock(clock: LeagueClock | null | undefined): LeagueClock | null {
+  if (!clock) return null;
+  if (clock.qualified && clock.humanSeasons && clock.series && clock.playinGames && clock.champion !== undefined && clock.awards !== undefined) {
+    return clock;
+  }
+  return null;
 }
 
 export type PollDecision = 'no_content' | 'read' | 'not_found' | 'forbidden';
@@ -855,7 +867,7 @@ async function probeLobby(input: {
   let sliceClock: LeagueClock | null = null;
   let clock: LeagueClock | null = null;
   if (Number(row.l.league_version) > 0) {
-    sliceClock = await readLeagueClock(row.l.id);
+    sliceClock = completeClock(row.cl) ?? (await readLeagueClock(row.l.id));
     clock = sliceClock;
     if (!clock) {
       const full = await leagueFor(row.l.id, Number(row.l.league_version));
@@ -1005,7 +1017,7 @@ async function probeCompact(input: {
   const facts = compactFacts(row);
   let clock: LeagueClock | null = null;
   if (Number(row.lv) > 0) {
-    clock = await readLeagueClock(row.id);
+    clock = completeClock(row.cl) ?? (await readLeagueClock(row.id));
     if (!clock) {
       const full = await leagueFor(row.id, Number(row.lv));
       clock = full ? clockFromLeague(full) : null;
@@ -1110,18 +1122,21 @@ async function buildLeagueDelta(probe: CompactProbeOk, sinceCursor: number, sinc
   }
   const me = probe.participants.find((entry) => entry[7]);
   if (!me) return null;
-  const league = await readLeagueDelta(
-    raw.id,
-    stage,
-    stageCursor,
-    sinceCursor,
-    me[5] || null,
-    clock,
-    raw.stage_started_at ? Date.parse(raw.stage_started_at) : null,
-  );
+  const [league, events] = await Promise.all([
+    readLeagueDelta(
+      raw.id,
+      stage,
+      stageCursor,
+      sinceCursor,
+      me[5] || null,
+      clock,
+      raw.stage_started_at ? Date.parse(raw.stage_started_at) : null,
+    ),
+    probe.ev > sinceEvent
+      ? db().query<{ events: EventView[] }>(DELTA_EVENTS_SQL, [probe.code, sinceEvent]).then((rows) => rows[0]?.events ?? [])
+      : Promise.resolve([] as EventView[]),
+  ]);
   if (!league) return null;
-  const events =
-    probe.ev > sinceEvent ? ((await db().query<{ events: EventView[] }>(DELTA_EVENTS_SQL, [probe.code, sinceEvent]))[0]?.events ?? []) : [];
   const participants: { seat: number; season: ParticipantSeasonView }[] = [];
   if (league.rows) {
     for (const entry of probe.participants) {

@@ -33,7 +33,7 @@ export function Daily(props: Props) {
         </div>
         {nfl ? (
           <div class="notice bad" data-testid="daily-nfl">
-            Football days are not in this rebuild. Next basketball day tomorrow.
+            Today is a football day. Basketball Daily returns tomorrow.
           </div>
         ) : null}
         {day.done ? (
