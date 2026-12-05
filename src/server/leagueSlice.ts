@@ -156,50 +156,40 @@ select
 from league_slices where lobby_id = $1::uuid
 `;
 
-const CHECKPOINT_READ = `
-select visible, records from league_slice_checkpoints
-where lobby_id = $1::uuid and stage = $2 and cursor <= $3
-order by cursor desc limit 1
+const DELTA_STAGE_READ = `
+select
+  (select json_build_object('visible', visible, 'records', records)
+   from league_slice_checkpoints
+   where lobby_id = $1::uuid and stage = $2 and cursor <= $3
+   order by cursor desc limit 1) as checkpoint,
+  case when $5 > $4 then (
+    select coalesce(json_agg(json_build_array(game_no, stage, home, away, home_score, away_score, winner, friends) order by game_no), '[]'::json)
+    from league_slice_games
+    where lobby_id = $1::uuid and game_no > $4 and game_no <= $5
+  ) else '[]'::json end as games
 `;
 
-const GAMES_READ = `
-select coalesce(json_agg(json_build_array(game_no, stage, home, away, home_score, away_score, winner, friends) order by game_no), '[]'::json) as games
-from league_slice_games
-where lobby_id = $1::uuid and game_no <= $2
-  and (
-    game_no > $2 - 30
-    or home = $3 or away = $3
-    or game_no in (
-      select game_no from league_slice_games
-      where lobby_id = $1::uuid and game_no <= $2 and friends
-      order by game_no desc limit 20
-    )
-  )
+const VIEW_STAGE_READ = `
+select
+  case when $2 < 4 then (
+    select json_build_object('visible', visible, 'records', records)
+    from league_slice_checkpoints
+    where lobby_id = $1::uuid and stage = $2 and cursor <= $3
+    order by cursor desc limit 1
+  ) else null end as checkpoint,
+  (select coalesce(json_agg(json_build_array(game_no, stage, home, away, home_score, away_score, winner, friends) order by game_no), '[]'::json)
+   from league_slice_games
+   where lobby_id = $1::uuid and game_no <= $4
+     and (
+       game_no > $4 - 30
+       or home = $5 or away = $5
+       or game_no in (
+         select game_no from league_slice_games
+         where lobby_id = $1::uuid and game_no <= $4 and friends
+         order by game_no desc limit 20
+       )
+     )) as games
 `;
-
-const GAMES_AFTER_READ = `
-select coalesce(json_agg(json_build_array(game_no, stage, home, away, home_score, away_score, winner, friends) order by game_no), '[]'::json) as games
-from league_slice_games
-where lobby_id = $1::uuid and game_no > $2 and game_no <= $3
-`;
-
-async function readGamesAfter(lobbyId: string, after: number, upTo: number): Promise<LeagueSliceGame[]> {
-  const rows = await db().query<{ games: [number, number, number, number, number, number, number, boolean][] }>(GAMES_AFTER_READ, [
-    lobbyId,
-    after,
-    upTo,
-  ]);
-  return (rows[0]?.games ?? []).map((row) => ({
-    gameNo: row[0],
-    stage: row[1],
-    home: row[2],
-    away: row[3],
-    homeScore: row[4],
-    awayScore: row[5],
-    winner: row[6],
-    friends: row[7],
-  }));
-}
 
 const SERIES_READ = `
 select coalesce(jsonb_agg(entry order by ord), '[]'::jsonb) as series
@@ -288,25 +278,18 @@ export async function readLeagueView(
       : meta.humans;
   const total = stageGamesTotalFrom(clock, stage);
   const clamped = Math.max(0, Math.min(Number(cursor), total));
-  let checkpoint: LeagueSliceCheckpoint | null = null;
-  if (stage < 4) {
-    const rows = await db().query<{ visible: number; records: LeagueSliceCheckpoint['records'] }>(CHECKPOINT_READ, [
-      lobbyId,
-      stage,
-      clamped,
-    ]);
-    if (rows[0]) checkpoint = { stage, cursor: clamped, visible: Number(rows[0].visible), records: rows[0].records };
-  }
   const meTeam = humans.find((entry) => entry.participantId === meParticipantId)?.team ?? null;
   const meIndex = meTeam ? LEAGUE_TEAMS.indexOf(meTeam) : -1;
   const prefix = clock.counts.slice(0, Math.min(stage, 4)).reduce((sum, count) => sum + count, 0);
   const revealed = stage >= 4 ? clock.counts.reduce((sum, count) => sum + count, 0) : prefix + clamped;
-  const gameRows = await db().query<{ games: [number, number, number, number, number, number, number, boolean][] }>(GAMES_READ, [
-    lobbyId,
-    revealed,
-    meIndex,
-  ]);
-  const games: LeagueSliceGame[] = (gameRows[0]?.games ?? []).map((row) => ({
+  const stageRows = await db().query<{
+    checkpoint: { visible: number; records: LeagueSliceCheckpoint['records'] } | null;
+    games: [number, number, number, number, number, number, number, boolean][];
+  }>(VIEW_STAGE_READ, [lobbyId, stage, clamped, revealed, meIndex]);
+  const checkpoint: LeagueSliceCheckpoint | null = stageRows[0]?.checkpoint
+    ? { stage, cursor: clamped, visible: Number(stageRows[0].checkpoint.visible), records: stageRows[0].checkpoint.records }
+    : null;
+  const games: LeagueSliceGame[] = (stageRows[0]?.games ?? []).map((row) => ({
     gameNo: row[0],
     stage: row[1],
     home: row[2],
@@ -398,25 +381,28 @@ export async function readLeagueDelta(
     };
   }
   if (stage < 4) {
-    const compact = await db().query<{ visible: number; records: number[] }>(CHECKPOINT_READ, [lobbyId, stage, clamped]);
-    const checkpoint: LeagueSliceCheckpoint | null = compact[0]
-      ? { stage, cursor: clamped, visible: Number(compact[0].visible), records: compact[0].records }
-      : null;
     const prefix = clock.counts.slice(0, stage).reduce((sum, count) => sum + count, 0);
     const revealed = prefix + clamped;
     const sinceRevealed = prefix + Math.max(0, Math.min(Number(sinceCursor), total));
-    const newGames = revealed > sinceRevealed ? await readGamesAfter(lobbyId, sinceRevealed, revealed) : [];
+    const deltaRows = await db().query<{
+      checkpoint: { visible: number; records: number[] } | null;
+      games: [number, number, number, number, number, number, number, boolean][];
+    }>(DELTA_STAGE_READ, [lobbyId, stage, clamped, sinceRevealed, revealed]);
+    const cp = deltaRows[0]?.checkpoint;
+    const checkpoint: LeagueSliceCheckpoint | null = cp
+      ? { stage, cursor: clamped, visible: Number(cp.visible), records: cp.records }
+      : null;
     const meIndex = meTeam ? LEAGUE_TEAMS.indexOf(meTeam) : -1;
-    const games: LeagueGameView[] = newGames.map((game) => ({
-      gameNo: game.gameNo,
-      stage: game.stage,
-      home: LEAGUE_TEAMS[game.home] ?? '',
-      away: LEAGUE_TEAMS[game.away] ?? '',
-      homeScore: game.homeScore,
-      awayScore: game.awayScore,
-      winner: LEAGUE_TEAMS[game.winner] ?? '',
-      mine: game.home === meIndex || game.away === meIndex,
-      friends: game.friends,
+    const games: LeagueGameView[] = (deltaRows[0]?.games ?? []).map((row) => ({
+      gameNo: row[0],
+      stage: row[1],
+      home: LEAGUE_TEAMS[row[2]] ?? '',
+      away: LEAGUE_TEAMS[row[3]] ?? '',
+      homeScore: row[4],
+      awayScore: row[5],
+      winner: LEAGUE_TEAMS[row[6]] ?? '',
+      mine: row[2] === meIndex || row[3] === meIndex,
+      friends: row[7],
     }));
     const records = checkpoint?.records ?? [];
     const rows: [number, number, number, number | null][] = [];
@@ -442,45 +428,8 @@ export async function readLeagueDelta(
   }
   const meta = metaRows[0];
   if (!meta) return null;
-  const humans =
-    stage < 4
-      ? (meta.humans as unknown as [string, string, string, number][]).map((row) => ({
-          participantId: row[0],
-          team: row[1],
-          name: row[2],
-          seat: row[3],
-        })) as HumanSeason[]
-      : meta.humans;
+  const humans = meta.humans;
   const meParticipantId = humans.find((entry) => entry.team === meTeam)?.participantId ?? null;
-  let checkpoint: LeagueSliceCheckpoint | null = null;
-  if (stage < 4) {
-    const rows = await db().query<{ visible: number; records: LeagueSliceCheckpoint['records'] }>(CHECKPOINT_READ, [
-      lobbyId,
-      stage,
-      clamped,
-    ]);
-    if (rows[0]) checkpoint = { stage, cursor: clamped, visible: Number(rows[0].visible), records: rows[0].records };
-  }
-  const prefix = clock.counts.slice(0, Math.min(stage, 4)).reduce((sum, count) => sum + count, 0);
-  const revealed = stage >= 4 ? clock.counts.reduce((sum, count) => sum + count, 0) : prefix + clamped;
-  const sinceRevealed = stage >= 4 ? revealed : prefix + Math.max(0, Math.min(Number(sinceCursor), total));
-  let newGames: LeagueSliceGame[] = [];
-  if (stage < 4 && revealed > sinceRevealed) {
-    const rows = await db().query<{ games: [number, number, number, number, number, number, number, boolean][] }>(
-      GAMES_AFTER_READ,
-      [lobbyId, sinceRevealed, revealed],
-    );
-    newGames = (rows[0]?.games ?? []).map((row) => ({
-      gameNo: row[0],
-      stage: row[1],
-      home: row[2],
-      away: row[3],
-      homeScore: row[4],
-      awayScore: row[5],
-      winner: row[6],
-      friends: row[7],
-    }));
-  }
   const data = revealDataFromSlice(
     {
       humans,
@@ -494,30 +443,17 @@ export async function readLeagueDelta(
       h2h: meta.h2h,
     },
     [],
-    checkpoint,
+    null,
     stage,
   );
   const full = assembleLeagueView(data, stage, clamped, meParticipantId, startedAt);
-  const humanTeams = new Set(humans.map((entry) => entry.team));
-  const meIndex = meTeam ? LEAGUE_TEAMS.indexOf(meTeam) : -1;
-  const games: LeagueGameView[] = newGames.map((game) => ({
-    gameNo: game.gameNo,
-    stage: game.stage,
-    home: LEAGUE_TEAMS[game.home] ?? '',
-    away: LEAGUE_TEAMS[game.away] ?? '',
-    homeScore: game.homeScore,
-    awayScore: game.awayScore,
-    winner: LEAGUE_TEAMS[game.winner] ?? '',
-    mine: game.home === meIndex || game.away === meIndex,
-    friends: humanTeams.has(LEAGUE_TEAMS[game.home] ?? '') && humanTeams.has(LEAGUE_TEAMS[game.away] ?? ''),
-  }));
   return {
     stage,
     stageCursor: clamped,
     checkpoint: full.checkpoint,
     stageName: full.stageName,
     stageTotal: full.stageTotal,
-    games,
+    games: [],
     standings: full.standings,
     my: full.my,
     awards: full.awards,

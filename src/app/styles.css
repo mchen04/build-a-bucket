@@ -5,7 +5,7 @@
   --line: #262e3f;
   --line-soft: rgba(255, 255, 255, 0.06);
   --text: #eef2f8;
-  --muted: #8b95a7;
+  --muted: #9aa6ba;
   --accent: #ff7a1a;
   --accent-ink: #1a0d02;
   --good: #3ddc97;
@@ -89,13 +89,19 @@ button {
   overflow-x: hidden;
 }
 
+button:focus-visible,
+input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
 .top {
   flex: none;
-  height: 52px;
+  min-height: calc(52px + env(safe-area-inset-top));
   display: flex;
   align-items: center;
   gap: var(--space-3);
-  padding: 0 var(--space-4);
+  padding: env(safe-area-inset-top) max(var(--space-4), env(safe-area-inset-right)) 0 max(var(--space-4), env(safe-area-inset-left));
 }
 
 .top-title {
@@ -122,8 +128,9 @@ button {
 
 .icon-btn.wide {
   min-width: 0;
-  height: 32px;
-  padding: 0 10px;
+  height: auto;
+  min-height: 44px;
+  padding: 0 12px;
   font-size: 10px;
   font-weight: 800;
   letter-spacing: 0.08em;
@@ -146,7 +153,7 @@ button {
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
-  padding: 0 var(--space-4) var(--space-4);
+  padding: 0 max(var(--space-4), env(safe-area-inset-right)) var(--space-4) max(var(--space-4), env(safe-area-inset-left));
   overflow-y: auto;
   overflow-x: hidden;
   overscroll-behavior: contain;
@@ -155,7 +162,7 @@ button {
 
 .bottom {
   flex: none;
-  padding: var(--space-3) var(--space-4) calc(10px + env(safe-area-inset-bottom));
+  padding: var(--space-3) max(var(--space-4), env(safe-area-inset-right)) calc(12px + env(safe-area-inset-bottom)) max(var(--space-4), env(safe-area-inset-left));
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
@@ -175,17 +182,28 @@ button {
   align-items: center;
   justify-content: center;
   gap: 8px;
+  box-shadow: 0 6px 20px rgba(255, 122, 26, 0.22);
+  transition: transform 0.08s ease, opacity 0.12s ease;
+}
+
+.btn:active:not(:disabled),
+.home-item:active,
+.chip:active:not(:disabled),
+.spin-big:active:not(:disabled) {
+  transform: scale(0.985);
 }
 
 .btn:disabled {
   background: var(--panel2);
   color: #5b6577;
+  box-shadow: none;
 }
 
 .btn-ghost {
   background: var(--panel2);
   color: var(--text);
   border: 1px solid var(--line);
+  box-shadow: none;
 }
 
 .btn-small {
@@ -267,9 +285,9 @@ button {
 }
 
 .seg button[aria-pressed='true'] {
-  background: var(--panel2);
-  color: var(--text);
-  box-shadow: inset 0 0 0 1px var(--line);
+  background: rgba(255, 122, 26, 0.16);
+  color: #fff;
+  box-shadow: inset 0 0 0 1px rgba(255, 122, 26, 0.55);
 }
 
 .slots {
@@ -774,7 +792,7 @@ button {
 .home-item .sub,
 .mp-home .sub {
   display: block;
-  font-size: 10px;
+  font-size: 12px;
   color: var(--muted);
   margin-top: 2px;
 }
@@ -789,26 +807,38 @@ button {
   padding: 3px 7px;
 }
 
+.home-header {
+  padding: 4px 2px 2px;
+}
+
+.home-tagline {
+  margin: 6px 0 0;
+  font-size: 13px;
+  line-height: 1.35;
+}
+
 .home-body {
-  gap: 6px;
+  padding-top: max(var(--space-5), env(safe-area-inset-top));
+  gap: var(--space-4);
 }
 
 .home-body .card {
-  padding: 8px;
+  padding: 12px;
 }
 
 .home-body .home-hero {
-  font-size: 26px;
-  line-height: 1.02;
+  font-size: 32px;
+  line-height: 0.98;
+  letter-spacing: -0.03em;
 }
 
 .home-body .home-list {
-  gap: 4px;
+  gap: 8px;
 }
 
 .home-body .home-item {
-  min-height: 40px;
-  padding: 5px 10px;
+  min-height: 54px;
+  padding: 10px 14px;
 }
 
 .home-modes {
@@ -822,7 +852,7 @@ button {
 
 .home-body .field,
 .home-body .btn-small {
-  min-height: 40px;
+  min-height: var(--control);
 }
 
 .home-item .chev {

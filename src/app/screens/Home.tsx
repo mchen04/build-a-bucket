@@ -36,16 +36,12 @@ export function Home(props: Props) {
 
   return (
     <div class="screen">
-      <div class="top">
-        <span class="top-title">Build a Bucket</span>
-        <span class="top-spacer" />
-      </div>
       <div class="body home-body">
         {props.notice ? <div class="notice bad">{props.notice}</div> : null}
         {props.mpNotice ? <div class="notice bad">{props.mpNotice}</div> : null}
-        <div>
+        <div class="home-header">
           <div class="hero home-hero">BUILD A<br />BUCKET</div>
-          <p class="muted" style={{ margin: '2px 0 0', fontSize: '11px' }}>
+          <p class="muted home-tagline">
             Ten picks. One season. Make the Hall.
           </p>
         </div>
@@ -94,6 +90,9 @@ export function Home(props: Props) {
               autocapitalize="characters"
               value={code}
               onInput={(event) => setCode((event.target as HTMLInputElement).value.toUpperCase())}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && named && codeReady) props.onJoinLobby(name.trim(), code.trim());
+              }}
             />
             <button
               class="btn btn-ghost btn-small"
